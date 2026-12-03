@@ -21,11 +21,13 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.stockmarket.app.auth.AuthApi;
 import com.stockmarket.app.auth.SessionManager;
 
 import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -89,6 +91,7 @@ public class MainActivity extends AppCompatActivity {
     private final Set<String> watchlistSymbols = new HashSet<>();
     private StockItem currentStock;
     private SessionManager sessionManager;
+    private AuthApi authApi;
 
     // 20-second Auto-Refresh Handler
     private final Handler autoRefreshHandler = new Handler(Looper.getMainLooper());
@@ -112,6 +115,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         sessionManager = new SessionManager(this);
+        authApi = new AuthApi(this);
 
         // System Bar Insets
         View mainView = findViewById(R.id.main);
@@ -126,6 +130,9 @@ public class MainActivity extends AppCompatActivity {
         initDatabase();
         initViews();
         setupListeners();
+
+        // Load the watchlist from the backend (uses the JWT saved at login)
+        loadWatchlistFromBackend();
 
         // Default display TCS
         StockItem defaultStock = stockDatabase.get("TCS");
@@ -156,8 +163,7 @@ public class MainActivity extends AppCompatActivity {
         stockDatabase.put("HDFCBANK", new StockItem("HDFCBANK", "NSE", "HDFC Bank Ltd", "₹1,745.00", 1745.00, "+0.85% ▲", true, "Day High: ₹1,760.00", "Day Low: ₹1,732.00", "52W High: ₹1,794.00", "P/E Ratio: 19.4"));
         stockDatabase.put("TATAMOTORS", new StockItem("TATAMOTORS", "NSE", "Tata Motors Limited", "₹980.40", 980.40, "+2.15% ▲", true, "Day High: ₹995.00", "Day Low: ₹962.00", "52W High: ₹1,179.00", "P/E Ratio: 10.2"));
 
-        watchlistSymbols.add("INFY");
-        watchlistSymbols.add("RELIANCE");
+        // The watchlist is no longer seeded here; it comes from the backend.
     }
 
     private void initViews() {
@@ -194,12 +200,18 @@ public class MainActivity extends AppCompatActivity {
         // Logout Button
         if (btnLogout != null) {
             btnLogout.setOnClickListener(v -> {
-                sessionManager.logout();
-                Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show();
-                Intent intent = new Intent(this, LoginActivity.class);
-                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                startActivity(intent);
-                finish();
+                // Tell the backend to revoke the token, then clear the local session either way
+                authApi.logout(sessionManager.getToken(), new AuthApi.Callback<String>() {
+                    @Override
+                    public void onResult(String message) {
+                        finishLogout();
+                    }
+
+                    @Override
+                    public void onError(int status, String message) {
+                        finishLogout();
+                    }
+                });
             });
         }
 
@@ -231,16 +243,29 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Add to Watchlist Button Action
+        // Add to Watchlist Button Action - saves to the backend database
         btnAddToWatchlist.setOnClickListener(v -> {
             if (currentStock == null) return;
             if (watchlistSymbols.contains(currentStock.symbol)) {
                 Toast.makeText(this, currentStock.symbol + " is already in your Watchlist!", Toast.LENGTH_SHORT).show();
                 return;
             }
-            addStockToWatchlistView(currentStock);
-            watchlistSymbols.add(currentStock.symbol);
-            Toast.makeText(this, "⭐ " + currentStock.symbol + " added to your Watchlist!", Toast.LENGTH_SHORT).show();
+            final StockItem stock = currentStock;
+            authApi.addToWatchlist(sessionManager.getToken(), stock.symbol, new AuthApi.Callback<AuthApi.WatchEntry>() {
+                @Override
+                public void onResult(AuthApi.WatchEntry entry) {
+                    watchlistSymbols.add(stock.symbol);
+                    addStockToWatchlistView(stock);
+                    Toast.makeText(MainActivity.this, "⭐ " + stock.symbol + " added to your Watchlist!", Toast.LENGTH_SHORT).show();
+                }
+
+                @Override
+                public void onError(int status, String message) {
+                    if (!handleAuthError(status)) {
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
         });
 
         // Open Live Web Chart (Google Finance)
@@ -296,12 +321,8 @@ public class MainActivity extends AppCompatActivity {
         setupTopMoverClick(R.id.tvMoverWipro, "WIPRO");
         setupTopMoverClick(R.id.tvMoverInfy, "INFY");
 
-        // Initial Watchlist rows
-        View rowInfy = findViewById(R.id.rowWatchlistInfy);
-        if (rowInfy != null) rowInfy.setOnClickListener(v -> searchStock("INFY"));
-
-        View rowRel = findViewById(R.id.rowWatchlistReliance);
-        if (rowRel != null) rowRel.setOnClickListener(v -> searchStock("RELIANCE"));
+        // The static watchlist seed rows in the layout are cleared at runtime by
+        // loadWatchlistFromBackend(), which fills the container from the backend.
     }
 
     private void setupTopMoverClick(int viewId, String ticker) {
@@ -385,6 +406,7 @@ public class MainActivity extends AppCompatActivity {
         divParams.setMargins(0, 8, 0, 8);
         divider.setLayoutParams(divParams);
         divider.setBackgroundColor(Color.parseColor("#2A2E39"));
+        divider.setTag("wl_" + stock.symbol);
         llWatchlistContainer.addView(divider);
 
         LinearLayout row = new LinearLayout(this);
@@ -419,7 +441,93 @@ public class MainActivity extends AppCompatActivity {
         row.addView(tvChange);
 
         row.setOnClickListener(v -> displayStock(stock));
+        row.setTag("wl_" + stock.symbol);
+        // Long-press a watchlist row to delete it from the backend database
+        row.setOnLongClickListener(v -> {
+            removeFromWatchlist(stock.symbol);
+            return true;
+        });
 
         llWatchlistContainer.addView(row);
+    }
+
+    /** GET /api/watchlist - fills the watchlist section from the database. */
+    private void loadWatchlistFromBackend() {
+        authApi.getWatchlist(sessionManager.getToken(), new AuthApi.Callback<List<AuthApi.WatchEntry>>() {
+            @Override
+            public void onResult(List<AuthApi.WatchEntry> entries) {
+                if (llWatchlistContainer != null) {
+                    llWatchlistContainer.removeAllViews(); // clears the static layout seed rows
+                }
+                watchlistSymbols.clear();
+                for (AuthApi.WatchEntry entry : entries) {
+                    StockItem item = stockDatabase.get(entry.symbol);
+                    if (item == null) {
+                        item = new StockItem(entry.symbol, "NSE", entry.symbol + " Enterprises Ltd",
+                                "₹1,250.00", 1250.00, "+2.10% ▲", true,
+                                "Day High: -", "Day Low: -", "52W High: -", "P/E Ratio: -");
+                        stockDatabase.put(entry.symbol, item);
+                    }
+                    watchlistSymbols.add(entry.symbol);
+                    addStockToWatchlistView(item);
+                }
+            }
+
+            @Override
+            public void onError(int status, String message) {
+                handleAuthError(status);
+            }
+        });
+    }
+
+    /** DELETE /api/watchlist/{symbol} - removes one row from the database. */
+    private void removeFromWatchlist(String symbol) {
+        authApi.removeFromWatchlist(sessionManager.getToken(), symbol, new AuthApi.Callback<String>() {
+            @Override
+            public void onResult(String message) {
+                watchlistSymbols.remove(symbol);
+                removeWatchlistRow(symbol);
+                Toast.makeText(MainActivity.this, symbol + " removed from your Watchlist", Toast.LENGTH_SHORT).show();
+            }
+
+            @Override
+            public void onError(int status, String message) {
+                if (!handleAuthError(status)) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    private void removeWatchlistRow(String symbol) {
+        if (llWatchlistContainer == null) return;
+        String tag = "wl_" + symbol;
+        for (int i = llWatchlistContainer.getChildCount() - 1; i >= 0; i--) {
+            View child = llWatchlistContainer.getChildAt(i);
+            if (tag.equals(child.getTag())) {
+                llWatchlistContainer.removeViewAt(i);
+            }
+        }
+    }
+
+    /** A 401 means the token is missing, expired or was logged out: back to the login screen. */
+    private boolean handleAuthError(int status) {
+        if (status != 401) return false;
+        sessionManager.logout();
+        Toast.makeText(this, "Session expired. Please log in again.", Toast.LENGTH_LONG).show();
+        Intent intent = new Intent(this, LoginActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(intent);
+        finish();
+        return true;
+    }
+
+    private void finishLogout() {
+        sessionManager.logout();
+        Toast.makeText(this, "Logged out successfully", Toast.LENGTH_SHORT).show();
+        Intent intent = new Intent(this, LoginActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(intent);
+        finish();
     }
 }

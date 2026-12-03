@@ -9,10 +9,8 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.stockmarket.app.auth.AuthService;
+import com.stockmarket.app.auth.AuthApi;
 import com.stockmarket.app.auth.SessionManager;
-import com.stockmarket.app.auth.User;
-import com.stockmarket.app.auth.UserRepositoryImpl;
 
 public class RegisterActivity extends AppCompatActivity {
 
@@ -23,7 +21,7 @@ public class RegisterActivity extends AppCompatActivity {
     private Button btnRegister;
     private TextView tvGoToLogin;
 
-    private AuthService authService;
+    private AuthApi authApi;
     private SessionManager sessionManager;
 
     @Override
@@ -31,7 +29,7 @@ public class RegisterActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_register);
 
-        authService = new AuthService(new UserRepositoryImpl(this));
+        authApi = new AuthApi(this);
         sessionManager = new SessionManager(this);
 
         etRegFullName = findViewById(R.id.etRegFullName);
@@ -51,16 +49,33 @@ public class RegisterActivity extends AppCompatActivity {
         String email = etRegEmail.getText().toString().trim();
         String password = etRegPassword.getText().toString().trim();
 
-        try {
-            User newUser = authService.register(username, email, password, fullName);
-            sessionManager.createSession(newUser);
-            Toast.makeText(this, "Account created successfully! Welcome, " + newUser.getFullName(), Toast.LENGTH_SHORT).show();
-            Intent intent = new Intent(this, MainActivity.class);
-            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivity(intent);
-            finish();
-        } catch (Exception e) {
-            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        if (username.isEmpty() || email.isEmpty() || password.isEmpty()) {
+            Toast.makeText(this, "Please fill username, email and password", Toast.LENGTH_SHORT).show();
+            return;
         }
+        if (fullName.isEmpty()) {
+            fullName = username;
+        }
+
+        btnRegister.setEnabled(false);
+        authApi.register(fullName, username, email, password, new AuthApi.Callback<AuthApi.AuthResult>() {
+            @Override
+            public void onResult(AuthApi.AuthResult result) {
+                btnRegister.setEnabled(true);
+                sessionManager.createSession(result.user, result.token);
+                Toast.makeText(RegisterActivity.this,
+                        "Account created! Welcome, " + result.user.getFullName(), Toast.LENGTH_SHORT).show();
+                Intent intent = new Intent(RegisterActivity.this, MainActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                startActivity(intent);
+                finish();
+            }
+
+            @Override
+            public void onError(int status, String message) {
+                btnRegister.setEnabled(true);
+                Toast.makeText(RegisterActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 }

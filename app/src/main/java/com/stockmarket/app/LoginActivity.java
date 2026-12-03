@@ -9,12 +9,8 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
-import com.stockmarket.app.auth.AuthService;
+import com.stockmarket.app.auth.AuthApi;
 import com.stockmarket.app.auth.SessionManager;
-import com.stockmarket.app.auth.User;
-import com.stockmarket.app.auth.UserRepositoryImpl;
-
-import java.util.Optional;
 
 public class LoginActivity extends AppCompatActivity {
 
@@ -24,7 +20,7 @@ public class LoginActivity extends AppCompatActivity {
     private TextView tvGoToRegister;
     private TextView tvDemoHint;
 
-    private AuthService authService;
+    private AuthApi authApi;
     private SessionManager sessionManager;
 
     @Override
@@ -41,7 +37,7 @@ public class LoginActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_login);
 
-        authService = new AuthService(new UserRepositoryImpl(this));
+        authApi = new AuthApi(this);
 
         etLoginUsername = findViewById(R.id.etLoginUsername);
         etLoginPassword = findViewById(R.id.etLoginPassword);
@@ -71,15 +67,23 @@ public class LoginActivity extends AppCompatActivity {
             return;
         }
 
-        Optional<User> userOpt = authService.authenticate(username, password);
-        if (userOpt.isPresent()) {
-            User user = userOpt.get();
-            sessionManager.createSession(user);
-            Toast.makeText(this, "Welcome back, " + user.getFullName() + "! 🚀", Toast.LENGTH_SHORT).show();
-            startActivity(new Intent(this, MainActivity.class));
-            finish();
-        } else {
-            Toast.makeText(this, "Invalid credentials. Try demo / 123456", Toast.LENGTH_LONG).show();
-        }
+        btnLogin.setEnabled(false);
+        authApi.login(username, password, new AuthApi.Callback<AuthApi.AuthResult>() {
+            @Override
+            public void onResult(AuthApi.AuthResult result) {
+                btnLogin.setEnabled(true);
+                sessionManager.createSession(result.user, result.token);
+                Toast.makeText(LoginActivity.this,
+                        "Welcome back, " + result.user.getFullName() + "! 🚀", Toast.LENGTH_SHORT).show();
+                startActivity(new Intent(LoginActivity.this, MainActivity.class));
+                finish();
+            }
+
+            @Override
+            public void onError(int status, String message) {
+                btnLogin.setEnabled(true);
+                Toast.makeText(LoginActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 }
